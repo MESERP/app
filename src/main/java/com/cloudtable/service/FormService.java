@@ -40,15 +40,18 @@ public class FormService {
     private final FormInstanceMapper formMapper;
     private final FormDetailRowMapper rowMapper;
     private final ObjectMapper objectMapper;
+    private final BusinessFormulaEngine businessFormulaEngine;
 
     public FormService(TemplateService templateService,
                        FormInstanceMapper formMapper,
                        FormDetailRowMapper rowMapper,
-                       ObjectMapper objectMapper) {
+                       ObjectMapper objectMapper,
+                       BusinessFormulaEngine businessFormulaEngine) {
         this.templateService = templateService;
         this.formMapper = formMapper;
         this.rowMapper = rowMapper;
         this.objectMapper = objectMapper;
+        this.businessFormulaEngine = businessFormulaEngine;
     }
 
     public List<FormListItem> list(String code) {
@@ -155,7 +158,23 @@ public class FormService {
             }
         }
 
+        FormView view = get(code, instance.getFormId());
+        // 与保存处于同一事务：业务公式失败则主表、明细、库存更新一起回滚
+        businessFormulaEngine.onSave(code, view);
         return get(code, instance.getFormId());
+    }
+
+    @Transactional
+    public void delete(String code, Long formId) {
+        templateService.getMeta(code);
+        FormView snapshot = get(code, formId);
+
+        rowMapper.delete(new LambdaQueryWrapper<FormDetailRow>()
+                .eq(FormDetailRow::getFormId, formId));
+        formMapper.deleteById(formId);
+
+        // 删除成功后触发 AFTER_DEL 业务公式（如库存回补），失败则整个删除回滚
+        businessFormulaEngine.onDelete(code, snapshot);
     }
 
     private String generateFormNo(TemplateMeta meta) {

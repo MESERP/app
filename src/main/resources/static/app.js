@@ -331,6 +331,20 @@ createApp({
       }
     },
 
+    async deleteForm(item) {
+      if (!window.confirm('确定删除单据 ' + item.formNo + ' 吗？删除会触发库存回补等业务公式。')) {
+        return;
+      }
+      try {
+        await api('/api/templates/' + this.activeCode + '/forms/' + item.formId, { method: 'DELETE' });
+        this.toast = '删除成功';
+        setTimeout(() => { this.toast = ''; }, 2200);
+        await this.loadForms();
+      } catch (e) {
+        this.showError(e);
+      }
+    },
+
     normalize(data) {
       const masterData = {};
       this.meta.masterFields.forEach(field => {

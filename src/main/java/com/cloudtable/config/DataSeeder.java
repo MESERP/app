@@ -56,6 +56,8 @@ public class DataSeeder implements CommandLineRunner {
         }
         seedCustomer();
         seedPurchaseOrder();
+        seedStock();
+        seedOutbound();
     }
 
     private void seedCustomer() {
@@ -125,6 +127,79 @@ public class DataSeeder implements CommandLineRunner {
         rows.add(row("goods", "中性笔", "qty", 40, "price", 10, "amount", 400));
 
         formService.save("PO", new FormSaveRequest(null, master, Map.of("items", rows)));
+    }
+
+    private void seedStock() {
+        Template template = newTemplate("STOCK", "库存台账", 1,
+                "{\"noPrefix\":\"ST\",\"dateFormat\":\"yyyyMMdd\"}",
+                "按商品 + 仓库维护可用库存，供出库业务公式扣减与回补");
+        templateMapper.insert(template);
+        Long templateId = template.getTemplateId();
+
+        createMasterField(templateId, "stockNo", "台账编号", "Text", 1, 1, 1, 0, null, "", 0);
+        createMasterField(templateId, "goods", "商品名称", "Text", 0, 1, 0, 0, null, "", 1);
+        createMasterField(templateId, "warehouse", "仓库", "Text", 0, 1, 0, 0, null, "", 2);
+        createMasterField(templateId, "qty", "库存数量", "Number", 0, 1, 0, 0, null, "0", 3);
+
+        formService.save("STOCK", new FormSaveRequest(null,
+                row("goods", "A4 复印纸", "warehouse", "上海仓", "qty", 100), Map.of()));
+        formService.save("STOCK", new FormSaveRequest(null,
+                row("goods", "中性笔", "warehouse", "上海仓", "qty", 200), Map.of()));
+    }
+
+    private void seedOutbound() {
+        Template template = newTemplate("OUT", "出库单", 2,
+                "{\"noPrefix\":\"OUT\",\"dateFormat\":\"yyyyMMdd\"}",
+                "出库单据：保存自动扣减库存，删除自动回补，库存不足整体回滚");
+        templateMapper.insert(template);
+        Long templateId = template.getTemplateId();
+
+        createMasterField(templateId, "outNo", "出库单号", "Text", 1, 1, 1, 0, null, "", 0);
+        createMasterField(templateId, "warehouse", "出库仓库", "Text", 0, 1, 0, 0, null, "", 1);
+        createMasterField(templateId, "outDate", "出库日期", "Date", 0, 1, 0, 0, null, "", 2);
+        createMasterField(templateId, "remark", "备注", "Text", 0, 0, 0, 0, null, "", 3);
+
+        TemplateDetailTable items = new TemplateDetailTable();
+        items.setTemplateId(templateId);
+        items.setDetailCode("items");
+        items.setDetailName("出库明细");
+        items.setAllowAddRow(1);
+        items.setAllowDelRow(1);
+        items.setSort(0);
+        items.setRemark("出库商品行");
+        detailTableMapper.insert(items);
+
+        createDetailField(items.getDtId(), "goods", "商品名称", "Text", 1, 0, "", 0);
+        createDetailField(items.getDtId(), "qty", "出库数量", "Number", 1, 0, "1", 1);
+        createDetailField(items.getDtId(), "remark", "备注", "Text", 0, 0, "", 2);
+
+        // 业务公式：保存后遍历明细，按 商品+仓库 扣减库存；库存不足整体回滚
+        createRule(templateId, "out_deduct_stock", "出库扣减库存", 2, "AFTER_SAVE", null, """
+                {
+                  "loop": {"over": "details.items", "as": "row"},
+                  "actions": [
+                    {"type": "query", "templateCode": "STOCK", "as": "stock",
+                     "match": {"goods": "=row.goods", "warehouse": "=master.warehouse"}},
+                    {"type": "assert", "expr": "stock != nil", "message": "未找到对应库存记录，无法出库"},
+                    {"type": "assert", "expr": "stock.qty >= row.qty",
+                     "message": "=('库存不足：' + row.goods + '，当前库存 ' + stock.qty + '，本次出库 ' + row.qty)"},
+                    {"type": "update", "target": "stock", "sets": {"qty": "stock.qty - row.qty"}}
+                  ]
+                }
+                """.strip(), 0);
+
+        // 业务公式：删除出库单后回补库存
+        createRule(templateId, "out_restore_stock", "删除出库单回补库存", 2, "AFTER_DEL", null, """
+                {
+                  "loop": {"over": "details.items", "as": "row"},
+                  "actions": [
+                    {"type": "query", "templateCode": "STOCK", "as": "stock",
+                     "match": {"goods": "=row.goods", "warehouse": "=master.warehouse"}},
+                    {"type": "assert", "expr": "stock != nil", "message": "未找到对应库存记录，无法回补"},
+                    {"type": "update", "target": "stock", "sets": {"qty": "stock.qty + row.qty"}}
+                  ]
+                }
+                """.strip(), 1);
     }
 
     private Template newTemplate(String code, String name, int type, String configMeta, String remark) {

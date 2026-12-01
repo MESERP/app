@@ -178,6 +178,7 @@ body {
 .grid tbody tr.clickable { cursor: pointer; }
 .grid tbody tr.clickable:hover td { background: #f8fafc; }
 .grid .op { text-align: right; color: var(--primary); font-size: 13px; white-space: nowrap; }
+.row-edit { margin-right: 14px; }
 .grid .idx { width: 56px; color: var(--muted); text-align: center; }
 .grid.editable td { padding: 8px 10px; }
 .grid.editable input { min-width: 110px; }

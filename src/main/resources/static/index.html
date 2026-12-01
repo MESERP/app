@@ -76,7 +76,10 @@
             <td v-for="f in listFields" :key="f.fieldCode">{{ displayValue(item.masterData[f.fieldCode], f) }}</td>
             <td><span class="status">{{ statusLabel(item.flowStatus) }}</span></td>
             <td class="muted">{{ formatTime(item.createdAt) }}</td>
-            <td class="op">编辑 ›</td>
+            <td class="op">
+              <span class="row-edit">编辑 ›</span>
+              <button class="link danger" @click.stop="deleteForm(item)">删除</button>
+            </td>
           </tr>
           <tr v-if="!forms.length">
             <td :colspan="listFields.length + 4" class="empty-cell">暂无数据，点击右上角新建</td>
@@ -157,7 +160,7 @@
             </tr>
           </tbody>
         </table>
-        <div class="hint">填表公式：数量 / 单价变化自动重算金额，明细金额实时汇总到订单金额。</div>
+        <div class="hint">填表公式在前端实时计算；业务公式在服务端保存事务内执行，失败整体回滚。</div>
       </div>
     </section>
   </main>

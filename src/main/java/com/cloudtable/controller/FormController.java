@@ -4,6 +4,7 @@ import com.cloudtable.dto.FormListItem;
 import com.cloudtable.dto.FormSaveRequest;
 import com.cloudtable.dto.FormView;
 import com.cloudtable.service.FormService;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -36,5 +37,10 @@ public class FormController {
     @PostMapping
     public FormView save(@PathVariable String code, @RequestBody FormSaveRequest request) {
         return formService.save(code, request);
+    }
+
+    @DeleteMapping("/{formId}")
+    public void delete(@PathVariable String code, @PathVariable Long formId) {
+        formService.delete(code, formId);
     }
 }
