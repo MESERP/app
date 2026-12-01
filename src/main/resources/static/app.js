@@ -192,7 +192,18 @@ createApp({
       view: 'list',
       current: { formId: null, formNo: '', flowStatus: 'DRAFT', masterData: {}, details: {} },
       saving: false,
-      toast: ''
+      savingRule: false,
+      toast: '',
+      ruleEditor: null,
+      uidSeed: 0,
+      actionTypes: {
+        query: '查询其他模板',
+        assert: '校验断言',
+        update: '更新单据',
+        create: '新建单据',
+        delete: '删除单据',
+        assign: '赋值字段'
+      }
     };
   },
 
@@ -200,6 +211,16 @@ createApp({
     listFields() {
       if (!this.meta) return [];
       return this.meta.masterFields.filter(f => Number(f.isPk) !== 1).slice(0, 4);
+    },
+
+    businessRules() {
+      if (!this.meta || !this.meta.rules) return [];
+      return this.meta.rules.filter(r => Number(r.ruleType) === 2);
+    },
+
+    ruleJsonPreview() {
+      if (!this.ruleEditor) return '';
+      return JSON.stringify(this.buildRuleConfig(), null, 2);
     }
   },
 
@@ -431,7 +452,356 @@ createApp({
 
     backToList() {
       this.view = 'list';
+      this.ruleEditor = null;
       this.loadForms().catch(e => this.showError(e));
+    },
+
+    /* ==================== 业务公式可视化编辑器 ==================== */
+
+    newUid() {
+      this.uidSeed += 1;
+      return 'u' + this.uidSeed;
+    },
+
+    async openRules() {
+      try {
+        await this.reloadMeta();
+        this.ruleEditor = null;
+        this.view = 'rules';
+      } catch (e) {
+        this.showError(e);
+      }
+    },
+
+    async reloadMeta() {
+      if (!this.activeCode) return;
+      this.meta = await api('/api/templates/' + this.activeCode);
+    },
+
+    newRule() {
+      this.ruleEditor = {
+        ruleId: null,
+        ruleCode: '',
+        ruleName: '',
+        triggerEvent: 'AFTER_SAVE',
+        condition: '',
+        loopOver: '',
+        loopAs: 'row',
+        isEnable: 1,
+        sort: null,
+        advanced: false,
+        rawJson: '',
+        actions: []
+      };
+    },
+
+    closeRuleEditor() {
+      this.ruleEditor = null;
+    },
+
+    editRule(rule) {
+      this.ruleEditor = this.parseRule(rule);
+    },
+
+    parseRule(rule) {
+      let config = {};
+      try {
+        config = rule.actionList ? JSON.parse(rule.actionList) : {};
+      } catch (e) {
+        config = {};
+      }
+      const loop = config.loop || {};
+
+      let condition = '';
+      if (rule.triggerCondition) {
+        const text = String(rule.triggerCondition).trim();
+        if (text.startsWith('{')) {
+          try {
+            condition = JSON.parse(text).condition || '';
+          } catch (e) {
+            condition = '';
+          }
+        } else {
+          condition = text;
+        }
+      }
+
+      const actions = Array.isArray(config.actions) ? config.actions : [];
+      return {
+        ruleId: rule.ruleId,
+        ruleCode: rule.ruleCode || '',
+        ruleName: rule.ruleName || '',
+        triggerEvent: rule.triggerEvent || 'AFTER_SAVE',
+        condition,
+        loopOver: loop.over || '',
+        loopAs: loop.as || 'row',
+        isEnable: Number(rule.isEnable) === 0 ? 0 : 1,
+        sort: rule.sort,
+        advanced: false,
+        rawJson: '',
+        actions: actions.map(a => this.actionFromJson(a))
+      };
+    },
+
+    actionFromJson(action) {
+      const type = action.type || 'query';
+      const source = type === 'query' ? action.match
+        : type === 'update' ? action.sets
+        : type === 'create' ? action.data
+        : null;
+      return {
+        uid: this.newUid(),
+        type,
+        templateCode: action.templateCode || '',
+        alias: action.as || '',
+        expr: action.expr || '',
+        message: action.message || '',
+        target: action.target || '',
+        field: action.field || '',
+        pairs: this.pairsFromObject(source)
+      };
+    },
+
+    pairsFromObject(source) {
+      if (!source || typeof source !== 'object') return [];
+      return Object.entries(source).map(([key, value]) => ({
+        uid: this.newUid(),
+        key,
+        value: value === null || value === undefined ? '' : String(value)
+      }));
+    },
+
+    buildRuleConfig() {
+      const editor = this.ruleEditor;
+      const config = {};
+      if (editor.loopOver) {
+        config.loop = { over: editor.loopOver, as: editor.loopAs || 'row' };
+      }
+      config.actions = (editor.actions || []).map(action => {
+        switch (action.type) {
+          case 'query':
+            return {
+              type: 'query',
+              templateCode: action.templateCode,
+              as: action.alias,
+              match: this.pairsToObject(action.pairs)
+            };
+          case 'assert':
+            return { type: 'assert', expr: action.expr, message: action.message };
+          case 'update':
+            return { type: 'update', target: action.target, sets: this.pairsToObject(action.pairs) };
+          case 'create':
+            return { type: 'create', templateCode: action.templateCode, data: this.pairsToObject(action.pairs) };
+          case 'delete':
+            return { type: 'delete', target: action.target };
+          case 'assign':
+            return { type: 'assign', field: action.field, expr: action.expr };
+          default:
+            return { type: action.type };
+        }
+      });
+      return config;
+    },
+
+    pairsToObject(pairs) {
+      const result = {};
+      (pairs || []).forEach(pair => {
+        const key = (pair.key || '').trim();
+        if (key) result[key] = pair.value;
+      });
+      return result;
+    },
+
+    onActionTypeChange(action) {
+      if (['query', 'update', 'create'].includes(action.type)) {
+        action.pairs = [];
+      }
+    },
+
+    addAction() {
+      this.ruleEditor.actions.push({
+        uid: this.newUid(),
+        type: 'query',
+        templateCode: '',
+        alias: '',
+        expr: '',
+        message: '',
+        target: '',
+        field: '',
+        pairs: []
+      });
+    },
+
+    addPair(action) {
+      action.pairs.push({ uid: this.newUid(), key: '', value: '' });
+    },
+
+    removeAction(index) {
+      this.ruleEditor.actions.splice(index, 1);
+    },
+
+    moveAction(index, delta) {
+      const actions = this.ruleEditor.actions;
+      const target = index + delta;
+      if (target < 0 || target >= actions.length) return;
+      const [item] = actions.splice(index, 1);
+      actions.splice(target, 0, item);
+    },
+
+    aliasesBefore(index) {
+      const aliases = [];
+      const actions = this.ruleEditor ? this.ruleEditor.actions : [];
+      for (let i = 0; i < index; i++) {
+        const action = actions[i];
+        if (action.type === 'query' && action.alias && action.alias.trim()) {
+          aliases.push(action.alias.trim());
+        }
+      }
+      return aliases;
+    },
+
+    eventLabel(event) {
+      if (event === 'AFTER_SAVE') return '保存后';
+      if (event === 'AFTER_DEL') return '删除后';
+      return event || '—';
+    },
+
+    ruleSummary(rule) {
+      try {
+        const config = JSON.parse(rule.actionList || '{}');
+        const actions = Array.isArray(config.actions) ? config.actions : [];
+        const loop = config.loop && config.loop.over ? '循环 ' + config.loop.over + ' · ' : '';
+        const types = [...new Set(actions.map(a => this.actionTypes[a.type] || a.type))];
+        return loop + actions.length + ' 个动作' + (types.length ? '（' + types.join('、') + '）' : '');
+      } catch (e) {
+        return '配置解析失败';
+      }
+    },
+
+    async toggleRule(rule) {
+      try {
+        await api('/api/templates/' + this.activeCode + '/rules/' + rule.ruleId, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ruleCode: rule.ruleCode,
+            ruleName: rule.ruleName,
+            triggerEvent: rule.triggerEvent,
+            triggerCondition: rule.triggerCondition,
+            actionList: rule.actionList,
+            isEnable: Number(rule.isEnable) === 0 ? 1 : 0,
+            sort: rule.sort
+          })
+        });
+        this.showToast(Number(rule.isEnable) === 0 ? '规则已启用' : '规则已停用');
+        await this.reloadMeta();
+      } catch (e) {
+        this.showError(e);
+      }
+    },
+
+    async deleteRule(rule) {
+      if (!window.confirm('确定删除业务公式「' + rule.ruleName + '」吗？')) {
+        return;
+      }
+      try {
+        await api('/api/templates/' + this.activeCode + '/rules/' + rule.ruleId, { method: 'DELETE' });
+        this.showToast('规则已删除');
+        if (this.ruleEditor && this.ruleEditor.ruleId === rule.ruleId) {
+          this.ruleEditor = null;
+        }
+        await this.reloadMeta();
+      } catch (e) {
+        this.showError(e);
+      }
+    },
+
+    toggleAdvanced() {
+      const editor = this.ruleEditor;
+      if (!editor.advanced) {
+        editor.rawJson = JSON.stringify(this.buildRuleConfig(), null, 2);
+        editor.advanced = true;
+        return;
+      }
+      let config;
+      try {
+        config = JSON.parse(editor.rawJson);
+      } catch (e) {
+        this.showToast('JSON 解析失败：' + e.message);
+        return;
+      }
+      this.applyConfigToEditor(config);
+      editor.advanced = false;
+    },
+
+    applyConfigToEditor(config) {
+      const loop = config && config.loop ? config.loop : {};
+      this.ruleEditor.loopOver = loop.over || '';
+      this.ruleEditor.loopAs = loop.as || 'row';
+      const actions = config && Array.isArray(config.actions) ? config.actions : [];
+      this.ruleEditor.actions = actions.map(a => this.actionFromJson(a));
+    },
+
+    async saveRule() {
+      const editor = this.ruleEditor;
+      if (!editor.ruleName || !editor.ruleName.trim()) {
+        this.showToast('请填写规则名称');
+        return;
+      }
+
+      let actionList;
+      if (editor.advanced) {
+        try {
+          JSON.parse(editor.rawJson);
+        } catch (e) {
+          this.showToast('动作列表 JSON 不合法：' + e.message);
+          return;
+        }
+        actionList = editor.rawJson;
+      } else {
+        if (!editor.actions.length) {
+          this.showToast('请至少添加一个动作');
+          return;
+        }
+        actionList = JSON.stringify(this.buildRuleConfig());
+      }
+
+      const triggerCondition = editor.condition && editor.condition.trim()
+        ? JSON.stringify({ condition: editor.condition.trim() })
+        : null;
+
+      const body = {
+        ruleCode: editor.ruleCode || null,
+        ruleName: editor.ruleName.trim(),
+        triggerEvent: editor.triggerEvent,
+        triggerCondition,
+        actionList,
+        isEnable: editor.isEnable,
+        sort: editor.sort
+      };
+
+      this.savingRule = true;
+      try {
+        const url = '/api/templates/' + this.activeCode + '/rules' +
+          (editor.ruleId ? '/' + editor.ruleId : '');
+        await api(url, {
+          method: editor.ruleId ? 'PUT' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        this.ruleEditor = null;
+        this.showToast('业务公式已保存');
+        await this.reloadMeta();
+      } catch (e) {
+        this.showError(e);
+      } finally {
+        this.savingRule = false;
+      }
+    },
+
+    showToast(message) {
+      this.toast = message;
+      setTimeout(() => { this.toast = ''; }, 2400);
     },
 
     showError(e) {

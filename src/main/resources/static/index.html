@@ -43,7 +43,10 @@
         <p class="muted" v-if="meta">{{ meta.template.remark }}</p>
       </div>
       <div class="actions" v-if="meta">
-        <button class="btn ghost" v-if="view === 'edit'" @click="backToList">返回总表</button>
+        <button class="btn ghost" v-if="view !== 'list'" @click="backToList">返回总表</button>
+        <button class="btn" v-if="view === 'list' && meta.template.type === 2" @click="openRules">
+          业务公式
+        </button>
         <button class="btn primary" v-if="view === 'list'" @click="newForm">
           + 新建{{ meta.template.type === 1 ? '档案' : '单据' }}
         </button>
@@ -86,6 +89,252 @@
           </tr>
         </tbody>
       </table>
+    </section>
+
+    <section v-else-if="view === 'rules'" class="rules-wrap">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>业务公式规则</h2>
+          <button class="btn small primary" @click="newRule">+ 新建规则</button>
+        </div>
+        <table class="grid">
+          <thead>
+            <tr>
+              <th>规则名称</th>
+              <th>规则编码</th>
+              <th>触发时机</th>
+              <th>动作概要</th>
+              <th>状态</th>
+              <th class="op">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in businessRules" :key="r.ruleId">
+              <td>{{ r.ruleName }}</td>
+              <td class="mono">{{ r.ruleCode }}</td>
+              <td>{{ eventLabel(r.triggerEvent) }}</td>
+              <td class="muted">{{ ruleSummary(r) }}</td>
+              <td>
+                <span class="status" :class="{ off: Number(r.isEnable) === 0 }">
+                  {{ Number(r.isEnable) === 0 ? '已停用' : '启用中' }}
+                </span>
+              </td>
+              <td class="op">
+                <button class="link" @click="editRule(r)">编辑</button>
+                <button class="link" @click="toggleRule(r)">
+                  {{ Number(r.isEnable) === 0 ? '启用' : '停用' }}
+                </button>
+                <button class="link danger" @click="deleteRule(r)">删除</button>
+              </td>
+            </tr>
+            <tr v-if="!businessRules.length">
+              <td colspan="6" class="empty-cell">暂无业务公式规则，点击右上角新建</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="hint">
+          业务公式在表单保存 / 删除的同一个服务端事务内执行，失败整体回滚；此处只维护 ruleType=2 的业务公式，填表公式不在此列。
+        </div>
+      </div>
+
+      <div class="panel" v-if="ruleEditor">
+        <div class="panel-head">
+          <h2>{{ ruleEditor.ruleId ? '编辑业务公式' : '新建业务公式' }}</h2>
+          <div class="actions">
+            <button class="btn ghost small" @click="closeRuleEditor">取消</button>
+            <button class="btn primary small" :disabled="savingRule" @click="saveRule">
+              {{ savingRule ? '保存中…' : '保存规则' }}
+            </button>
+          </div>
+        </div>
+
+        <div class="rule-form">
+          <div class="master-grid">
+            <div class="field">
+              <label>规则名称 <em>*</em></label>
+              <input v-model="ruleEditor.ruleName" placeholder="如：出库扣减库存">
+            </div>
+            <div class="field">
+              <label>规则编码</label>
+              <input v-model="ruleEditor.ruleCode" :disabled="!!ruleEditor.ruleId" placeholder="留空自动生成">
+            </div>
+            <div class="field">
+              <label>触发时机</label>
+              <select v-model="ruleEditor.triggerEvent">
+                <option value="AFTER_SAVE">保存后（AFTER_SAVE）</option>
+                <option value="AFTER_DEL">删除后（AFTER_DEL）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>执行条件 <span class="tag">可选</span></label>
+              <input v-model="ruleEditor.condition" placeholder="Aviator 表达式，如 master.warehouse == '上海仓'">
+            </div>
+          </div>
+
+          <div class="subsection" v-if="!ruleEditor.advanced">
+            <div class="sub-title">循环数据源</div>
+            <div class="inline-fields">
+              <select v-model="ruleEditor.loopOver" class="grow">
+                <option value="">不循环（主表执行一次）</option>
+                <option
+                  v-for="dt in meta.detailTables"
+                  :key="dt.table.detailCode"
+                  :value="'details.' + dt.table.detailCode">
+                  {{ dt.table.detailName }}（{{ dt.table.detailCode }}）
+                </option>
+              </select>
+              <input
+                v-model="ruleEditor.loopAs"
+                class="short"
+                :disabled="!ruleEditor.loopOver"
+                placeholder="行变量名">
+              <span class="muted tiny">循环时用 {{ ruleEditor.loopAs || 'row' }} 引用当前行</span>
+            </div>
+          </div>
+
+          <div class="subsection" v-if="!ruleEditor.advanced">
+            <div class="sub-title">
+              <span>动作列表</span>
+              <button class="btn small" @click="addAction">+ 添加动作</button>
+            </div>
+
+            <div class="action-card" v-for="(a, i) in ruleEditor.actions" :key="a.uid">
+              <div class="action-head">
+                <span class="action-index">{{ i + 1 }}</span>
+                <select v-model="a.type" class="short" @change="onActionTypeChange(a)">
+                  <option v-for="(label, key) in actionTypes" :key="key" :value="key">{{ label }}</option>
+                </select>
+                <span class="spacer"></span>
+                <button class="link" :disabled="i === 0" @click="moveAction(i, -1)">上移</button>
+                <button class="link" :disabled="i === ruleEditor.actions.length - 1" @click="moveAction(i, 1)">下移</button>
+                <button class="link danger" @click="removeAction(i)">删除</button>
+              </div>
+
+              <div class="action-body">
+                <template v-if="a.type === 'query'">
+                  <div class="inline-fields">
+                    <label>查询模板</label>
+                    <select v-model="a.templateCode" class="grow">
+                      <option value="">请选择模板</option>
+                      <option v-for="t in templates" :key="t.templateCode" :value="t.templateCode">
+                        {{ t.templateName }}（{{ t.templateCode }}）
+                      </option>
+                    </select>
+                    <label>结果别名</label>
+                    <input v-model="a.alias" class="short" placeholder="如 stock">
+                  </div>
+                  <div class="kv-editor">
+                    <div class="kv-title">匹配条件（目标字段 ← 表达式）</div>
+                    <div class="kv-row" v-for="(kv, ki) in a.pairs" :key="kv.uid">
+                      <input v-model="kv.key" placeholder="字段，如 goods">
+                      <span class="kv-eq">←</span>
+                      <input v-model="kv.value" placeholder="表达式，如 =row.goods">
+                      <button class="link danger" @click="a.pairs.splice(ki, 1)">移除</button>
+                    </div>
+                    <button class="link" @click="addPair(a)">+ 添加条件</button>
+                  </div>
+                </template>
+
+                <template v-else-if="a.type === 'assert'">
+                  <div class="field">
+                    <label>校验表达式</label>
+                    <input v-model="a.expr" placeholder="如 stock != nil && stock.qty >= row.qty">
+                  </div>
+                  <div class="field">
+                    <label>失败提示</label>
+                    <input v-model="a.message" placeholder="如：库存不足；以 = 开头可拼接表达式">
+                  </div>
+                </template>
+
+                <template v-else-if="a.type === 'update'">
+                  <div class="inline-fields">
+                    <label>更新目标</label>
+                    <select v-model="a.target" class="short">
+                      <option value="">选择查询别名</option>
+                      <option v-for="al in aliasesBefore(i)" :key="al" :value="al">{{ al }}</option>
+                    </select>
+                  </div>
+                  <div class="kv-editor">
+                    <div class="kv-title">赋值字段（字段 ← 表达式）</div>
+                    <div class="kv-row" v-for="(kv, ki) in a.pairs" :key="kv.uid">
+                      <input v-model="kv.key" placeholder="字段，如 qty">
+                      <span class="kv-eq">←</span>
+                      <input v-model="kv.value" placeholder="表达式，如 stock.qty - row.qty">
+                      <button class="link danger" @click="a.pairs.splice(ki, 1)">移除</button>
+                    </div>
+                    <button class="link" @click="addPair(a)">+ 添加字段</button>
+                  </div>
+                </template>
+
+                <template v-else-if="a.type === 'create'">
+                  <div class="inline-fields">
+                    <label>新建模板</label>
+                    <select v-model="a.templateCode" class="grow">
+                      <option value="">请选择模板</option>
+                      <option v-for="t in templates" :key="t.templateCode" :value="t.templateCode">
+                        {{ t.templateName }}（{{ t.templateCode }}）
+                      </option>
+                    </select>
+                  </div>
+                  <div class="kv-editor">
+                    <div class="kv-title">初始数据（字段 ← 值 / 表达式）</div>
+                    <div class="kv-row" v-for="(kv, ki) in a.pairs" :key="kv.uid">
+                      <input v-model="kv.key" placeholder="字段，如 goods">
+                      <span class="kv-eq">←</span>
+                      <input v-model="kv.value" placeholder="值或以 = 开头的表达式">
+                      <button class="link danger" @click="a.pairs.splice(ki, 1)">移除</button>
+                    </div>
+                    <button class="link" @click="addPair(a)">+ 添加字段</button>
+                  </div>
+                </template>
+
+                <template v-else-if="a.type === 'delete'">
+                  <div class="inline-fields">
+                    <label>删除目标</label>
+                    <select v-model="a.target" class="short">
+                      <option value="">选择查询别名</option>
+                      <option v-for="al in aliasesBefore(i)" :key="al" :value="al">{{ al }}</option>
+                    </select>
+                    <span class="muted tiny">删除前会先触发目标单据的业务公式</span>
+                  </div>
+                </template>
+
+                <template v-else-if="a.type === 'assign'">
+                  <div class="inline-fields">
+                    <label>赋值字段</label>
+                    <select v-model="a.field" class="short">
+                      <option value="">选择主表字段</option>
+                      <option v-for="f in meta.masterFields" :key="f.fieldCode" :value="f.fieldCode">
+                        {{ f.fieldName }}（{{ f.fieldCode }}）
+                      </option>
+                    </select>
+                    <label>表达式</label>
+                    <input v-model="a.expr" class="grow" placeholder="如 row.qty * 10">
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <div class="empty-cell" v-if="!ruleEditor.actions.length">尚无动作，点击「添加动作」</div>
+          </div>
+
+          <div class="subsection">
+            <div class="sub-title">
+              <span>原始 JSON</span>
+              <button class="btn small" @click="toggleAdvanced">
+                {{ ruleEditor.advanced ? '切换回可视化' : '高级编辑' }}
+              </button>
+            </div>
+            <textarea
+              v-if="ruleEditor.advanced"
+              v-model="ruleEditor.rawJson"
+              class="json-editor"
+              spellcheck="false"></textarea>
+            <pre v-else class="json-preview">{{ ruleJsonPreview }}</pre>
+            <div class="hint">预览由可视化配置实时生成；高级编辑可直接修改 loop / actions JSON，保存前请确保格式合法。</div>
+          </div>
+        </div>
+      </div>
     </section>
 
     <section v-else class="form-wrap">
