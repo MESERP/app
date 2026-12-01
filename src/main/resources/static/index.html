@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CloudTable · 表格驱动低代码平台</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="app" v-cloak>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">云</div>
+      <div>
+        <div class="brand-name">CloudTable</div>
+        <div class="brand-sub">表格驱动 · 低代码平台</div>
+      </div>
+    </div>
+
+    <div class="nav-title">模板</div>
+    <div class="nav-list">
+      <button
+        v-for="t in templates"
+        :key="t.templateCode"
+        class="nav-item"
+        :class="{ active: t.templateCode === activeCode }"
+        @click="selectTemplate(t)">
+        <span class="nav-name">{{ t.templateName }}</span>
+        <span class="nav-type">{{ typeLabel(t.type) }}</span>
+      </button>
+    </div>
+
+    <div class="sidebar-footer">
+      <div>MVP 演示</div>
+      <div class="muted tiny">元数据驱动 · 主从事务 · 填表公式</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <h1>{{ meta ? meta.template.templateName : '请选择模板' }}</h1>
+        <p class="muted" v-if="meta">{{ meta.template.remark }}</p>
+      </div>
+      <div class="actions" v-if="meta">
+        <button class="btn ghost" v-if="view === 'edit'" @click="backToList">返回总表</button>
+        <button class="btn primary" v-if="view === 'list'" @click="newForm">
+          + 新建{{ meta.template.type === 1 ? '档案' : '单据' }}
+        </button>
+        <button class="btn primary" v-if="view === 'edit'" :disabled="saving" @click="saveForm">
+          {{ saving ? '保存中…' : '保存' }}
+        </button>
+      </div>
+    </header>
+
+    <section v-if="!meta" class="empty-state">左侧选择一个模板开始</section>
+
+    <section v-else-if="view === 'list'" class="panel">
+      <div class="panel-head">
+        <h2>总表</h2>
+        <span class="muted">共 {{ forms.length }} 条</span>
+      </div>
+      <table class="grid">
+        <thead>
+          <tr>
+            <th>单据编号</th>
+            <th v-for="f in listFields" :key="f.fieldCode">{{ f.fieldName }}</th>
+            <th>状态</th>
+            <th>创建时间</th>
+            <th class="op">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in forms" :key="item.formId" class="clickable" @click="openForm(item.formId)">
+            <td class="mono">{{ item.formNo }}</td>
+            <td v-for="f in listFields" :key="f.fieldCode">{{ displayValue(item.masterData[f.fieldCode], f) }}</td>
+            <td><span class="status">{{ statusLabel(item.flowStatus) }}</span></td>
+            <td class="muted">{{ formatTime(item.createdAt) }}</td>
+            <td class="op">编辑 ›</td>
+          </tr>
+          <tr v-if="!forms.length">
+            <td :colspan="listFields.length + 4" class="empty-cell">暂无数据，点击右上角新建</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section v-else class="form-wrap">
+      <div class="panel doc-head">
+        <div class="doc-meta">
+          <span class="doc-label">单据编号</span>
+          <span class="doc-no mono">{{ current.formNo || '保存后自动生成' }}</span>
+          <span class="doc-label">状态</span>
+          <span class="status">{{ statusLabel(current.flowStatus) }}</span>
+        </div>
+
+        <div class="master-grid">
+          <div
+            v-for="f in meta.masterFields"
+            :key="f.fieldCode"
+            class="field"
+            :class="{ wide: f.fieldCode === 'remark' }">
+            <label>
+              {{ f.fieldName }}
+              <em v-if="f.isRequired === 1">*</em>
+              <span class="tag" v-if="isReadonly(f)">只读</span>
+            </label>
+            <select
+              v-if="f.dataType === 'Select'"
+              v-model="current.masterData[f.fieldCode]"
+              :disabled="isReadonly(f)"
+              @change="onMasterChange(f)">
+              <option value="">请选择</option>
+              <option v-for="o in optionsOf(f)" :key="o" :value="o">{{ o }}</option>
+            </select>
+            <input
+              v-else
+              :type="inputType(f)"
+              v-model="current.masterData[f.fieldCode]"
+              :disabled="isReadonly(f)"
+              @change="onMasterChange(f)">
+          </div>
+        </div>
+      </div>
+
+      <div class="panel" v-for="dt in meta.detailTables" :key="dt.table.detailCode">
+        <div class="panel-head">
+          <h2>{{ dt.table.detailName }}</h2>
+          <button class="btn small" v-if="dt.table.allowAddRow === 1" @click="addRow(dt)">+ 添加行</button>
+        </div>
+        <table class="grid editable">
+          <thead>
+            <tr>
+              <th class="idx">#</th>
+              <th v-for="f in dt.fields" :key="f.fieldCode">
+                {{ f.fieldName }}<em v-if="f.isRequired === 1">*</em>
+              </th>
+              <th class="idx">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(row, i) in rowsOf(dt)" :key="i">
+              <td class="idx">{{ i + 1 }}</td>
+              <td v-for="f in dt.fields" :key="f.fieldCode">
+                <input
+                  :type="inputType(f)"
+                  v-model="row[f.fieldCode]"
+                  :disabled="isReadonly(f)"
+                  @change="onDetailChange(dt, row, f)">
+              </td>
+              <td class="idx">
+                <button class="link danger" v-if="dt.table.allowDelRow === 1" @click="removeRow(dt, i)">删除</button>
+              </td>
+            </tr>
+            <tr v-if="!rowsOf(dt).length">
+              <td :colspan="dt.fields.length + 2" class="empty-cell">暂无明细行</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="hint">填表公式：数量 / 单价变化自动重算金额，明细金额实时汇总到订单金额。</div>
+      </div>
+    </section>
+  </main>
+
+  <transition name="toast">
+    <div class="toast" v-if="toast">{{ toast }}</div>
+  </transition>
+</div>
+
+<script src="/vendor/vue.global.prod.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
